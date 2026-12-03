@@ -1,5 +1,5 @@
 # =============================================================================
-# Longitudinal 3D CT VLM token reduction - main configuration
+# Longitudinal 3D Abdominal CT VLM token reduction — Merlin configuration
 #
 # String values support ${VAR} and ${VAR:-default} environment expansion.
 # On PLGrid, $SCRATCH is set automatically; locally everything falls back to
@@ -13,39 +13,45 @@ deterministic: false
 paths:
   scratch: ${SCRATCH:-./scratch}
   hf_home: ${HF_HOME:-${SCRATCH:-./scratch}/.cache/huggingface}
-  # Root of the CT-RATE Hugging Face snapshot (the folder containing `dataset/`).
-  ct_rate_root: ${CT_RATE_ROOT:-${SCRATCH:-./scratch}/data/CT-RATE}
+  # Root of the Merlin Abdominal CT Dataset (folder containing merlin_data/).
+  # Typical AIMI layout after azcopy: .../merlinabdominalctdataset/
+  merlin_root: ${MERLIN_ROOT:-${SCRATCH:-./scratch}/merlin_data}
   # All generated artefacts (pair CSVs, preprocessed volumes, features, checkpoints).
   output_root: ${PROJECT_OUTPUT:-${SCRATCH:-./scratch}/vlm_token_reduction}
 
-ct_rate:
-  # Relative to paths.ct_rate_root.
-  metadata_csvs:
-    - dataset/metadata/train_metadata.csv
-    - dataset/metadata/validation_metadata.csv
-  report_csvs:
-    - dataset/radiology_text_reports/train_reports.csv
-    - dataset/radiology_text_reports/validation_reports.csv
-  # Volume directory per official CT-RATE split prefix (train_* / valid_*).
-  # Both nested (train/train_1/train_1_a/train_1_a_1.nii.gz) and flat layouts are resolved.
-  volume_dirs:
-    train: dataset/train
-    valid: dataset/valid
+merlin:
+  # Relative to paths.merlin_root unless absolute.
+  volume_dir: merlin_data
+  # Longitudinal patient IDs + exam dates (Merlin Plus). Prefer CSV under merlin_root;
+  # absolute HF cache paths also work.
+  longitudinal_metadata: merlin_longitudinal_metadata.csv
+  # Official AIMI reports table (xlsx or csv) with Findings + Split.
+  reports: reports_final.xlsx
+  # Optional demographics / acquisition metadata shipped with Merlin.
+  metadata: metadata.csv
+  # Optional ICD-9/ICD-10 table keyed by accession (not in the public AIMI dump).
+  icd_codes: null
+  # Filename pattern for volumes: {accession}.nii or {accession}.nii.gz
+  volume_extensions:
+    - .nii.gz
+    - .nii
 
 pairing:
-  date_column: StudyDate
-  date_format: "%Y%m%d"
+  # Column names in Merlin Plus longitudinal CSV (aliases resolved in code).
+  accession_column: "Encrypted Accession Number"
+  patient_column: "Patient ID"
+  date_column: "Exam Completed Date"
+  date_format: "%Y-%m-%d"
+  # Reports table columns (reports_final.xlsx uses study_id / Findings / Split).
+  reports_accession_column: study_id
+  reports_text_column: Findings
+  reports_split_column: Split
   # Number of timepoints per sample: 2 -> (T_minus_1, T_0); K -> (T_minus_{K-1}, ..., T_0).
   window_size: 2
-  # Windows containing two consecutive studies closer than this are dropped
-  # (same-day studies are usually re-scans / contrast phases, not follow-ups).
+  # Drop windows whose consecutive gaps are shorter than this (same-day re-scans).
   min_delta_days: 1
-  # Which reconstruction to keep per study: "first" = lowest reconstruction index.
-  reconstruction_policy: first
-  # If true, official CT-RATE `valid_*` patients form the test split and the
-  # train/val ratios are applied to official `train_*` patients only. Keep this
-  # on when using pretrained CT-CLIP / CT-CHAT weights, which were trained on
-  # the official train split (otherwise the test set leaks into pretraining).
+  # If true, assign patients using Merlin's official train/validation/test labels
+  # from the reports table (test > val > train priority). Otherwise pure 80/10/10.
   respect_official_split: true
   split_ratios:
     train: 0.8
@@ -57,32 +63,26 @@ pairing:
   output_dir: pairs  # relative to paths.output_root
 
 preprocessing:
-  # Stage 1: HU windowing. ScaleIntensityRanged maps [a_min, a_max] -> [b_min, b_max].
-  # NOTE: the public CT-CLIP checkpoints were trained on HU clipped to
-  # [-1000, 1000] and scaled to [-1, 1]. Use those values when feeding a frozen
-  # pretrained encoder; the narrower lung/mediastinum window below is the
-  # thesis default for fine-tuned / retrained encoders.
+  # Official Merlin HU window (Nature 2026 / StanfordMIMI/Merlin monai_transforms.py).
   hu_window:
-    a_min: -1000
-    a_max: 400
+    a_min: -1000.0
+    a_max: 1000.0
     b_min: 0.0
     b_max: 1.0
     clip: true
-  # Apply RescaleSlope / RescaleIntercept from the metadata CSV before windowing.
-  # Enable only if the NIfTI files store raw detector values rather than HU.
-  apply_metadata_rescale: false
   orientation: RAS
   foreground:
-    # Threshold in the *windowed* intensity space (0.05 ~= -930 HU with the default window).
+    # Optional air stripping before pad/crop. Threshold is in windowed [0, 1] space.
+    enabled: true
     threshold: 0.05
     margin: 8
-  # "resize":   Resized to target_size (anisotropic stretch after cropping).
-  # "ct_clip":  Spacingd(target_spacing) + ResizeWithPadOrCropd(target_size),
-  #             preserving physical aspect ratio like the original CT-CLIP pipeline.
-  spatial_mode: resize
-  target_size: [480, 480, 240]      # (H, W, D) in MONAI channel-first order
-  target_spacing: [0.75, 0.75, 1.5]  # mm, used only by spatial_mode=ct_clip
+  # "merlin": Spacingd + (optional CropForegroundd) + SpatialPadd + CenterSpatialCropd
+  #           — matches StanfordMIMI/Merlin ImageTransforms (224×224×160 @ 1.5×1.5×3 mm).
+  # "resize": CropForegroundd + Resized to target_size (anisotropic stretch).
+  spatial_mode: merlin
+  target_size: [224, 224, 160]       # (H, W, D) channel-first spatial size
+  target_spacing: [1.5, 1.5, 3.0]    # mm; used by spatial_mode=merlin
   cache:
     dir: preprocessed  # relative to paths.output_root
-    dtype: float16     # 480x480x240 is ~110 MB in fp16, ~221 MB in fp32 per volume
+    dtype: float16     # 224×224×160 ≈ 15 MB fp16 / ≈ 30 MB fp32 per volume
   num_workers: 8

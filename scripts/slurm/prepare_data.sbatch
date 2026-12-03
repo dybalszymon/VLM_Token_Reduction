@@ -1,11 +1,11 @@
 #!/bin/bash
 # =============================================================================
-# PLGrid (Athena) data preparation job: longitudinal pairing + MONAI Stage 1.
+# PLGrid (Athena) data preparation job: Merlin longitudinal pairing + Stage 1.
 #
 #   Single job (pairing + preprocessing):
 #     sbatch scripts/slurm/prepare_data.sbatch
 #
-#   Pairing once, then preprocessing sharded over an array (recommended for full CT-RATE):
+#   Pairing once, then preprocessing sharded over an array (recommended for full Merlin):
 #     jid=$(sbatch --parsable --export=ALL,STAGES=pair scripts/slurm/prepare_data.sbatch)
 #     sbatch --dependency=afterok:$jid --array=0-7 --export=ALL,STAGES=preprocess \
 #            scripts/slurm/prepare_data.sbatch
@@ -16,7 +16,7 @@
 # Preprocessing is CPU/IO-bound. If your grant has a CPU allocation, submit to a
 # CPU partition (e.g. plgrid) without --gres to save GPU hours.
 # =============================================================================
-#SBATCH --job-name=ct-prepare
+#SBATCH --job-name=merlin-prepare
 #SBATCH --partition=plgrid-gpu-a100
 #SBATCH --account=<your-grant>-gpu-a100
 #SBATCH --nodes=1
@@ -49,9 +49,9 @@ export HF_DATASETS_CACHE="$HF_HOME/datasets"
 export TORCH_HOME="$SCRATCH/.cache/torch"
 export PIP_CACHE_DIR="$SCRATCH/.cache/pip"
 export TMPDIR="${TMPDIR:-$SCRATCH/tmp}"
-export CT_RATE_ROOT="${CT_RATE_ROOT:-$SCRATCH/data/CT-RATE}"
+export MERLIN_ROOT="${MERLIN_ROOT:-$SCRATCH/merlin_data}"
 export PROJECT_OUTPUT="${PROJECT_OUTPUT:-$SCRATCH/vlm_token_reduction}"
-# Compute nodes have no outbound internet: everything must be downloaded beforehand.
+# Compute nodes have no outbound internet: download Merlin / Merlin Plus beforehand.
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
@@ -66,7 +66,7 @@ cd "$PROJECT_DIR"
 
 echo "=== Job ${SLURM_JOB_ID:-local} (array task ${SLURM_ARRAY_TASK_ID:-none}) on $(hostname) ==="
 echo "Python: $(which python) | stages: $STAGES | splits: $SPLITS"
-echo "CT_RATE_ROOT=$CT_RATE_ROOT"
+echo "MERLIN_ROOT=$MERLIN_ROOT"
 echo "PROJECT_OUTPUT=$PROJECT_OUTPUT"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 
@@ -75,11 +75,11 @@ NUM_WORKERS=$(( ${SLURM_CPUS_PER_TASK:-4} - 1 ))
 for stage in $STAGES; do
   case "$stage" in
     pair)
-      echo ">>> [1/2] Building longitudinal pairs"
+      echo ">>> [1/2] Building Merlin longitudinal pairs"
       python -m src.data.pair_longitudinal --config "$CONFIG"
       ;;
     preprocess)
-      echo ">>> [2/2] MONAI Stage 1 preprocessing (splits: $SPLITS)"
+      echo ">>> [2/2] MONAI Stage 1 preprocessing (HU [-1000,1000] -> [0,1], 224x224x160)"
       # shellcheck disable=SC2086
       python -m src.data.preprocess_monai --config "$CONFIG" \
         --splits $SPLITS \
